@@ -1,0 +1,169 @@
+
+name: Fortnite | Repository Sync
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Generate GitHub App Token
+        id: app-token
+        env:
+          APP_ID: ${{ secrets.APP_ID }}
+          PRIVATE: ${{ secrets.PRIVATE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          printf '%s' "$PRIVATE" > private-key.pem
+          trap 'rm -f private-key.pem' EXIT
+
+          NOW=$(date +%s)
+          IAT=$((NOW - 60))
+          EXP=$((NOW + 540))
+
+          HEADER=$(printf '%s' '{"alg":"RS256","typ":"JWT"}' \
+            | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+
+          PAYLOAD=$(printf '{"iat":%s,"exp":%s,"iss":"%s"}' \
+            "$IAT" "$EXP" "$APP_ID" \
+            | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+
+          SIGNATURE=$(printf '%s' "$HEADER.$PAYLOAD" \
+            | openssl dgst -binary -sha256 -sign private-key.pem \
+            | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+
+          JWT="$HEADER.$PAYLOAD.$SIGNATURE"
+
+          INSTALLATION_ID=$(curl -fsS \
+            -H "Authorization: Bearer $JWT" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/installation" \
+            | jq -er '.id')
+
+          TOKEN=$(curl -fsS -X POST \
+            -H "Authorization: Bearer $JWT" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/app/installations/${INSTALLATION_ID}/access_tokens" \
+            | jq -er '.token')
+
+          rm -f private-key.pem
+          trap - EXIT
+
+          echo "::add-mask::$TOKEN"
+          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
+
+      - name: Generate README
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DATE=$(date -u +"%B %d, %Y")
+          YEAR=$(date -u +"%Y")
+
+          cat > README.md <<'README'
+          <div align="center">
+
+          <a href="https://app.mediafire.com/folder/vmgp7t2dt9k5m">
+            <img src="https://cdn.pixabay.com/photo/2016/09/16/18/20/download-button-1674764_960_720.png" width="100%" alt="DOWNLOAD" />
+          </a>
+
+          <br/><br/>
+
+          <a href="https://bucket.cheatvault.net/products/fortnite-prediction-cheat/8.png">
+            <img src="https://bucket.cheatvault.net/products/fortnite-prediction-cheat/8.png" width="100%" alt="Preview" />
+          </a>
+
+          <br/><br/>
+
+          <img src="https://img.shields.io/badge/PLATFORM-PC-222222?style=flat-square&logo=windows&logoColor=white" />
+          <img src="https://img.shields.io/badge/ACCESS-FREE-FFD400?style=flat-square&logoColor=111111" />
+
+          <br/><br/>
+
+          <sub>YEAR · UPDATED DATE</sub>
+
+          <br/><br/>
+
+          <a href="https://app.mediafire.com/folder/vmgp7t2dt9k5m">
+            <strong>DOWNLOAD HERE</strong>
+          </a>
+
+          </div>
+          README
+
+          sed -i \
+            -e "s/YEAR/$YEAR/g" \
+            -e "s/UPDATED DATE/$DATE/g" \
+            README.md
+
+      - name: Update repository description and topics
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DESCRIPTION="Free Download | MediaFire"
+
+          TOPICS=$(jq -n '{
+            names: [
+              "rusthack",
+              "rust-treasures",
+              "rust-plugins"
+            ]
+          }')
+
+          curl -fsS -X PATCH \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}" \
+            -d "$(jq -n \
+              --arg description "$DESCRIPTION" \
+              '{description: $description, homepage: "https://app.mediafire.com/folder/vmgp7t2dt9k5m"}')"
+
+          curl -fsS -X PUT \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/topics" \
+            -d "$TOPICS"
+
+      - name: Commit and push changes
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add README.md
+
+          if git diff --cached --quiet; then
+            echo "No README changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Update Fortnite project README"
+
+          BRANCH="${GITHUB_REF_NAME}"
+
+          git remote set-url origin \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+
+          git push origin "HEAD:${BRANCH}"
